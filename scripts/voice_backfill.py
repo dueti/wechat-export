@@ -10,7 +10,9 @@
 那里没有任何脚本会写。本脚本把权威内容注入可再生的导出产物。
 
 幂等：已回填过的段落（含「·微信转文字」标记）会跳过，可重复运行。
-匹配：按「发送人 + HH:MM」定位占位；同一分钟多条语音按出现先后依次消费。
+匹配：按「日期 + 发送人 + HH:MM」定位占位；同一分钟多条语音按出现先后依次消费。
+日期取目标文件里的 `## YYYY-MM-DD` 分节标题，只在整理页 date 对应的那一节里回填；
+没有日期标题的文件，只有文件名以该日期开头（每日文件）才回填。
 
 用法：
     python3 voice_backfill.py <群目录> [<群目录> ...]
@@ -39,6 +41,8 @@ RE_DATE = re.compile(r"^date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
 # 目标文件里的占位：**老薛** `09:38`  换行  [语音] 或 [语音 50s]
 RE_MSG_HEAD = re.compile(r"^\*\*(.+?)\*\*\s+`(\d{2}):(\d{2})`")
 RE_PLACEHOLDER = re.compile(r"^\[语音(?:\s+(\d+)s)?\]$")
+# 目标文件里的日期分节：## 2026-11-06 周五
+RE_DATE_HEAD = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\b")
 
 
 def parse_voice_page(path):
@@ -93,10 +97,13 @@ def parse_voice_page(path):
     return date, entries
 
 
-def backfill(target, entries):
-    """把 entries 回填进 target 文件，返回 (替换数, 跳过数, 未匹配列表)"""
+def backfill(target, entries, date):
+    """把 date 当天的 entries 回填进 target 文件，返回 (替换数, 跳过数, 未匹配列表)。
+
+    target 里没有 date 这一天的内容时返回 None（与本页无关，调用方不必提示）。
+    """
     if not os.path.isfile(target):
-        return 0, 0, []
+        return None
 
     lines = io.open(target, encoding="utf-8").read().split("\n")
 
@@ -105,8 +112,18 @@ def backfill(target, entries):
     for e in entries:
         queues.setdefault((e["speaker"], e["hhmm"]), []).append(e)
 
+    # 当前所在日期分节。没有任何日期标题的文件，仅当文件名以该日期开头才视为当天
+    cur_date = date if os.path.basename(target).startswith(date) else None
+    in_scope = False
     replaced = skipped = 0
     for i, line in enumerate(lines):
+        m_date = RE_DATE_HEAD.match(line)
+        if m_date:
+            cur_date = m_date.group(1)
+            continue
+        if cur_date != date:
+            continue
+        in_scope = True
         m_head = RE_MSG_HEAD.match(line)
         if not m_head or i + 1 >= len(lines):
             continue
@@ -127,6 +144,9 @@ def backfill(target, entries):
         secs = m_ph.group(1) or str(e["secs"])
         lines[i + 1] = "[语音 %ss%s]\n%s" % (secs, MARK, e["text"])
         replaced += 1
+
+    if not in_scope:
+        return None
 
     leftover = [(k[0], k[1]) for k, v in queues.items() if v]
 
@@ -154,20 +174,23 @@ def process_group(group_dir):
             os.path.join(group_dir, "每日", "%s.md" % date),
             os.path.join(group_dir, "%s.md" % date[:7]),
         ]
-        # 一键导出的成品是 <群目录>/<聊天名>.md，也要回填（按日期段匹配，不会误伤别的日期）
+        # 一键导出的成品是 <群目录>/<聊天名>.md，也要回填（backfill 只动 date 对应的日期分节）
         for n in sorted(os.listdir(group_dir)):
             fp = os.path.join(group_dir, n)
             if n.endswith(".md") and os.path.isfile(fp) and fp not in targets and n != "README.md":
                 targets.append(fp)
         for t in targets:
-            rep, skip, leftover = backfill(t, entries)
+            res = backfill(t, entries, date)
+            if res is None:        # 文件不存在，或里面没有这一天
+                continue
+            rep, skip, leftover = res
             total += rep
             rel = os.path.relpath(t, group_dir)
             if rep:
                 print("  ✅ %s：回填 %d 条" % (rel, rep))
             elif skip:
                 print("  ○  %s：%d 条已是最新，无需回填" % (rel, skip))
-            elif os.path.isfile(t):
+            else:
                 print("  ⚠️  %s：未找到可回填的占位" % rel)
             if leftover:
                 print("     未匹配上的语音：%s" % ", ".join("%s %s" % x for x in leftover))

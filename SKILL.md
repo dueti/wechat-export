@@ -77,7 +77,7 @@ TZ=Asia/Shanghai python3 <skill_dir>/scripts/wechat_export.py "AI交流群" --si
 
 - 不想回填：加 `--no-voice-backfill`
 - 单独跑：`python3 <skill_dir>/scripts/voice_backfill.py <输出目录>`（幂等，可重复）
-- 匹配规则：发送人 + HH:MM；同一分钟多条按顺序消费；秒数截断不四舍五入（与占位一致，微信界面显示的四舍五入值会差 1 秒）
+- 匹配规则：日期 + 发送人 + HH:MM（日期取文件里的 `## YYYY-MM-DD` 分节，只动整理页 date 那一天）；同一分钟多条按顺序消费；秒数截断不四舍五入（与占位一致，微信界面显示的四舍五入值会差 1 秒）
 
 ## 第 2 步（可选）：分步执行
 
