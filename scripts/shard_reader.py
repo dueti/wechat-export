@@ -157,6 +157,71 @@ def _xml_root(s):
         return None
 
 
+def _pb_fields(buf):
+    """极简 protobuf 解析：返回 [(字段号, wire 类型, 值)]，只支持 varint / 定长 / length-delimited。"""
+    out, i, n = [], 0, len(buf)
+
+    def varint(i):
+        v = shift = 0
+        while True:
+            c = buf[i]
+            i += 1
+            v |= (c & 0x7F) << shift
+            shift += 7
+            if c < 0x80:
+                return v, i
+
+    while i < n:
+        key, i = varint(i)
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            val, i = varint(i)
+        elif wire == 2:
+            ln, i = varint(i)
+            val = buf[i:i + ln]
+            i += ln
+        elif wire == 1:
+            val = buf[i:i + 8]
+            i += 8
+        elif wire == 5:
+            val = buf[i:i + 4]
+            i += 4
+        else:
+            raise ValueError("unsupported wire type %d" % wire)
+        out.append((field, wire, val))
+    return out
+
+
+def voice_transcript(packed):
+    """语音行 packed_info_data 里的「语音转文字」结果（字段 5 → 子字段 2），没有则 None。
+
+    只有在微信里点过「转文字」的语音才有；文字与微信界面显示的一致。
+    """
+    if not packed:
+        return None
+    try:
+        for field, wire, val in _pb_fields(bytes(packed)):
+            if field == 5 and wire == 2:
+                for f2, w2, v2 in _pb_fields(val):
+                    if f2 == 2 and w2 == 2:
+                        text = v2.decode("utf-8").strip()
+                        return text or None
+    except Exception:
+        return None
+    return None
+
+
+def render_voice(raw_text, packed):
+    """[语音] / [语音 59s] / [语音 59s·微信转文字]+换行+文字。秒数截断，与 format_chat、voice_backfill 一致。"""
+    m = re.search(r'voicelength="(\d+)"', raw_text or "")
+    secs = (" %ds" % (int(m.group(1)) // 1000)) if m else ""
+    text = voice_transcript(packed)
+    if text:
+        # 聊天记录里空行代表新消息，转写文字压成一段
+        return "[语音%s·微信转文字]\n%s" % (secs, " ".join(text.split()))
+    return "[语音%s]" % secs
+
+
 def render_content(base, sub, raw_text, local_id, sender_username):
     """返回 (正文, 引用行 或 None)。"""
     body = strip_prefix(raw_text or "", sender_username)
@@ -258,13 +323,17 @@ def read_shard(db_path, enc_key, msg_table, since_ts, until_ts, my_wxid, name_ma
         # sender_id → username
         id2name = {rid: u.decode("utf-8", "replace")
                    for rid, u in cur.execute("SELECT rowid, user_name FROM Name2Id")}
+        # 语音转文字存在 packed_info_data；个别旧表可能没有这一列
+        cols = {r[1].decode() if isinstance(r[1], bytes) else r[1]
+                for r in cur.execute(f"PRAGMA table_info([{msg_table}])")}
+        packed_col = "packed_info_data" if "packed_info_data" in cols else "NULL"
         q = (f"SELECT local_id, local_type, real_sender_id, sort_seq, create_time, "
-             f"message_content, WCDB_CT_message_content FROM [{msg_table}] "
+             f"message_content, WCDB_CT_message_content, {packed_col} FROM [{msg_table}] "
              f"WHERE sort_seq >= ? AND sort_seq <= ? ORDER BY sort_seq")
         lo = since_ts * 1000
         hi = until_ts * 1000 + 999
         # sort_seq 有时是秒有时是毫秒，做宽松边界
-        for lid, ltype, sid, seq, ctime, content, ct in cur.execute(
+        for lid, ltype, sid, seq, ctime, content, ct, packed in cur.execute(
                 q, (min(since_ts, lo), max(until_ts + 1, hi))):
             ts = to_epoch(seq) or to_epoch(ctime)
             if ts is None or ts < since_ts or ts > until_ts:
@@ -281,6 +350,8 @@ def read_shard(db_path, enc_key, msg_table, since_ts, until_ts, my_wxid, name_ma
             else:
                 sender_disp = name_map.get(sender_uname) or sender_uname
             body, quote = render_content(base, sub, content, lid, sender_uname)
+            if base == 34:  # 语音：补时长，带上微信已转好的文字
+                body = render_voice(content, packed)
             if base == 10000:  # 系统消息统一发送者标签
                 sender_disp = "系统"
             # 服务器消息 id 用于跨分片去重
