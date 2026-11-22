@@ -248,11 +248,11 @@ def decrypt_dat(dat_path, out_path, aes_key, xor_key):
 
     # wxgf → jpg
     if fmt == "hevc":
-        nal_pos = decrypted.find(b"\x00\x00\x00\x01")
-        if nal_pos >= 0:
+        stream = wxgf_picture_stream(decrypted)
+        if stream:
             raw_h265 = out_path + ".h265"
             with open(raw_h265, "wb") as f:
-                f.write(decrypted[nal_pos:])
+                f.write(stream)
             jpg_path = out_path + ".jpg"
             result = subprocess.run(
                 ["ffmpeg", "-y", "-i", raw_h265, "-frames:v", "1", jpg_path],
@@ -268,6 +268,41 @@ def decrypt_dat(dat_path, out_path, aes_key, xor_key):
     with open(final_path, "wb") as f:
         f.write(decrypted)
     return True, final_path
+
+
+def wxgf_picture_stream(data):
+    """从 wxgf 容器里取出画面那一路 HEVC 码流。
+
+    带透明度的图（常见于 App 截图、圆角卡片）有两路码流：一路只有几百字节的透明度蒙版，
+    一路才是画面，各自以 VPS（NAL 类型 32）开头。蒙版排在前面，直接取第一帧会得到
+    一张白板。这里按 VPS 切开，取数据量最大的一路。
+    """
+    vps = []
+    i = 0
+    while True:
+        i = data.find(b"\x00\x00\x00\x01", i)
+        if i < 0 or i + 4 >= len(data):
+            break
+        if (data[i + 4] >> 1) & 0x3F == 32:
+            vps.append(i)
+        i += 4
+    if not vps:
+        first = data.find(b"\x00\x00\x00\x01")
+        return data[first:] if first >= 0 else None
+    segs = [data[a:b] for a, b in zip(vps, vps[1:] + [len(data)])]
+    return max(segs, key=len)
+
+
+def wxgf_stream_count(data):
+    """wxgf 里的码流路数（VPS 个数）；>1 说明带透明度蒙版。"""
+    n = i = 0
+    while True:
+        i = data.find(b"\x00\x00\x00\x01", i)
+        if i < 0 or i + 4 >= len(data):
+            return n
+        if (data[i + 4] >> 1) & 0x3F == 32:
+            n += 1
+        i += 4
 
 
 def _detect_format(header):
