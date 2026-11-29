@@ -222,6 +222,53 @@ def render_voice(raw_text, packed):
     return "[语音%s]" % secs
 
 
+# 合并转发（聊天记录）里每条的类型 → 没有文字时的占位
+_RECORD_KIND = {2: "图片", 3: "语音", 4: "视频", 5: "链接", 6: "位置", 8: "文件",
+                16: "名片", 17: "聊天记录", 19: "小程序", 22: "视频号", 29: "音乐"}
+
+
+def record_items(recorditem):
+    """把合并转发消息的 recorditem 展开成引用行：`> **发送人** 时间：内容`。
+
+    每条一个 dataitem：sourcename / sourcetime / datadesc（文字）/ datatitle（标题）/ link。
+    图片、视频等附件本体不在消息库里，只留类型占位。解析失败返回空列表，调用方退回只显示标题。
+    """
+    if not recorditem or "<dataitem" not in recorditem:
+        return []
+    try:
+        info = ET.fromstring(recorditem.strip())
+    except Exception:
+        return []
+    out = []
+    for it in info.iter("dataitem"):
+        try:
+            dtype = int(it.get("datatype") or 0)
+        except ValueError:
+            dtype = 0
+        name = (it.findtext("sourcename") or "").strip() or "某人"
+        when = (it.findtext("sourcetime") or "").strip()
+        desc = (it.findtext("datadesc") or "").strip()
+        dtitle = (it.findtext("datatitle") or "").strip()
+        link = (it.findtext("link") or it.findtext("weburlitem/link") or "").strip()
+        if dtype == 1:
+            text = desc
+        elif dtype == 5:
+            wtitle = (it.findtext("weburlitem/title") or dtitle or desc).strip()
+            wdesc = (it.findtext("weburlitem/desc") or "").strip()
+            text = " ".join(x for x in (f"[链接] {wtitle}".strip(), link) if x)
+            if wdesc and wdesc != wtitle:
+                text += "\n" + wdesc
+        else:
+            kind = _RECORD_KIND.get(dtype, "消息")
+            text = f"[{kind}] {dtitle or desc}".strip()
+        # 空行在聊天记录里代表新消息，引用块内不留空行
+        lines = [ln.strip() for ln in text.split("\n") if ln.strip()] or [""]
+        head = f"> **{name}** {when}：".replace(" ：", "：") + lines[0]
+        out.append(head)
+        out.extend("> " + ln for ln in lines[1:])
+    return out
+
+
 def render_content(base, sub, raw_text, local_id, sender_username):
     """返回 (正文, 引用行 或 None)。"""
     body = strip_prefix(raw_text or "", sender_username)
@@ -286,7 +333,9 @@ def render_content(base, sub, raw_text, local_id, sender_username):
         if apptype == 5:
             return f"[链接] {title}".strip(), None
         if apptype == 19:
-            return f"[聊天记录] {title}".strip(), None
+            head = f"[聊天记录] {title}".strip()
+            items = record_items(app.findtext("recorditem") if root is not None and app is not None else None)
+            return ("\n".join([head] + items) if items else head), None
         if apptype == 33 or apptype == 36:
             return f"[小程序] {title}".strip(), None
         if apptype == 51:
