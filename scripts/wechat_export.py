@@ -84,6 +84,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="导出全部历史")
     ap.add_argument("--out", help="输出目录（覆盖自动探测）")
     ap.add_argument("--limit", default="20000", help="最大条数（默认 20000）")
+    ap.add_argument("--username",
+                    help="聊天 ID（xxx@chatroom / wxid_xxx）。给了就不再按名称查；群名常变或名称查不到时用")
     ap.add_argument("--no-voice-backfill", action="store_true",
                     help="跳过语音转文字回填（默认：输出目录下有「语音整理/」就自动回填）")
     args = ap.parse_args()
@@ -109,7 +111,7 @@ def main():
 
     # 1) 定位 username（wechat-cli 仍可解析，群/私聊在老库里也存在）
     print("[1/4] 定位聊天 username ...")
-    username = get_username(args.chat)
+    username = args.username or get_username(args.chat)
     print(f"      username = {username}")
 
     # 2) 导出原始 markdown —— 走多分片读取器（wechat-cli 0.2.4 读不到 message_2+ 新分片）
